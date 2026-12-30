@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModAlley - Mods and Resource Packs for Lightning Alley</title>
+<style>
+:root{--bg:#171022;--card:#251a36;--line:#4a3868;--text:#fff4d6;--dim:#b9a9d4;--gold:#ffcf3f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:0 14px 60px}
+header{text-align:center;padding:26px 0 10px}
+h1{margin:0;font:900 40px/1.1 system-ui,sans-serif;color:var(--gold);text-shadow:3px 3px 0 #000}
+header p{margin:6px 0;color:var(--dim)}
+nav{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:14px 0}
+button,.btn{display:inline-block;font:700 15px system-ui,sans-serif;padding:10px 14px;border:3px solid #000;border-radius:6px;background:var(--line);color:var(--text);cursor:pointer;box-shadow:0 3px 0 #000;text-decoration:none}
+button.on,button.main,.btn.main{background:var(--gold);color:#241a31}
+input,textarea,select{width:100%;padding:10px;margin:4px 0 12px;border:3px solid #000;border-radius:6px;background:#fff4d6;color:#241a31;font:15px system-ui,sans-serif}
+input[type=range]{padding:0}
+.card{background:var(--card);border:3px solid #000;border-radius:8px;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+.card h3{margin:0}
+.meta{color:var(--dim);font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.note{border-color:var(--gold)}
+#msg{position:sticky;top:0;z-index:1;min-height:24px;padding:2px 0;text-align:center;color:var(--gold);font-weight:700;background:var(--bg)}
+.tex{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.tex canvas,.block{width:40px;height:40px;image-rendering:pixelated;border:2px solid #000;background:#0006;flex:none}
+.tex input{margin:0}
+.tex span{width:60px;flex:none;text-transform:capitalize}
+footer{text-align:center;color:var(--dim);font-size:13px;margin-top:30px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>&#129513; ModAlley</h1>
+  <p>Mods and resource packs for <b>Lightning Alley</b></p>
+</header>
+<nav id="nav"></nav>
+<div id="msg" role="status"></div>
+<div id="view"></div>
+<footer>Made by SHEE and his Friends | AlleySpark Games &#10024;</footer>
+</main>
+<script>
+// ModAlley runs only on GitHub: this page is on GitHub Pages and every upload is a GitHub Issue.
+// Moderating (repository owner): close or delete an issue to remove it.
+// Add the label "ok" to show an upload that was not checked or was reported.
+const onPages = location.hostname.endsWith('.github.io');
+const folder = location.pathname.split('/')[1];
+const OWNER = onPages ? location.hostname.split('.')[0] : 'castelos847-eng';
+const REPO = onPages && folder && !folder.endsWith('.html') ? folder : 'ModAlley';
+const REPO_URL = 'https://github.com/' + OWNER + '/' + REPO;
+const API = 'https://api.github.com/repos/' + OWNER + '/' + REPO + '/issues?state=open&per_page=100&page=';
+
+const TEXTURES = ['grass', 'dirt', 'stone', 'wood', 'leaves', 'sand'];
+const SETTINGS = [['jump', 'Jump power', .5, 2, .1], ['speed', 'Run speed', .5, 2, .1], ['coins', 'Coin bonus', 1, 3, .5]];
+// free picture checker (NSFWJS) that runs inside the uploader's browser
+const CHECKER = ['https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js', 'https://cdn.jsdelivr.net/npm/nsfwjs@4.4.0/dist/browser/nsfwjs.min.js'];
+const MODEL = 'https://cdn.jsdelivr.net/gh/infinitered/nsfwjs@2286f17b7efee1558356dc8736391e63c6959a6e/models/mobilenet_v2/';
+
+const $ = id => document.getElementById(id);
+// text is always added as text, never as HTML, because players write it
+function el(tag, props = {}, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids);
+  return node;
+}
+const say = text => { $('msg').textContent = text; };
+let tab = 'all', search = '', items = null, loadedAt = 0;
+
+// only a real 16x16 PNG is accepted, so a hand written issue cannot show big pictures here
+function is16(url) {
+  if (typeof url !== 'string' || url.length > 4000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(url)) return false;
+  try {
+    const head = atob(url.slice(22, 54));
+    const number = i => [0, 1, 2, 3].reduce((n, k) => n * 256 + head.charCodeAt(i + k), 0);
+    return head.slice(1, 4) === 'PNG' && head.slice(12, 16) === 'IHDR' && number(16) === 16 && number(20) === 16;
+  } catch (e) { return false; }
+}
+
+// anyone can write an issue by hand, so every value is checked again
+function clean(d) {
+  if (!d || d.format !== 1 || typeof d.name !== 'string' || d.name.trim().length < 3 || d.name.length > 40) return null;
+  const item = { kind: d.kind, name: d.name.trim(), description: typeof d.description === 'string' ? d.description.slice(0, 300) : '' };
+  if (d.kind === 'mod') {
+    item.settings = {};
+    for (const [key, , min, max] of SETTINGS) {
+      const value = d.settings && d.settings[key] !== undefined ? d.settings[key] : 1;
+      if (typeof value !== 'number' || !(value >= min && value <= max)) return null;
+      item.settings[key] = value;
+    }
+  } else if (d.kind === 'pack') {
+    item.textures = {};
+    for (const t of TEXTURES) {
+      if (!d.textures || d.textures[t] === undefined) continue;
+      if (!is16(d.textures[t])) return null;
+      item.textures[t] = d.textures[t];
+    }
+    if (!Object.keys(item.textures).length) return null;
+  } else return null;
+  return item;
+}
+
+// one GitHub issue becomes one upload, or nothing if it should not be shown
+function read(issue) {
+  if (issue.pull_request) return null;
+  const block = /```json\s*([\s\S]*?)```/.exec(issue.body || '');
+  if (!block) return null;
+  let data;
+  try { data = JSON.parse(block[1]); } catch (e) { return null; }
+  const item = clean(data);
+  if (!item) return null;
+  const reactions = issue.reactions || {};
+  const approved = (issue.labels || []).some(l => String(l.name).toLowerCase() === 'ok');
+  if (!approved && (reactions['-1'] >= 3 || data.checked === false)) return null;
+  return { ...item, author: issue.user ? issue.user.login : '?', likes: reactions['+1'] || 0, url: issue.html_url };
+}
+
+async function load() {
+  if (items && Date.now() - loadedAt < 60000) return items;
+  const rows = [];
+  for (let page = 1; page <= 5; page++) {
+    const r = await fetch(API + page, { headers: { Accept: 'application/vnd.github+json' } });
+    if (r.status === 403 || r.status === 429) throw new Error('Too many visits from your internet right now. Try again in an hour.');
+    if (r.status === 404) throw new Error('The ModAlley repository was not found. It must be Public.');
+    if (r.status === 410) throw new Error('Issues are turned off in the repository settings.');
+    if (!r.ok) throw new Error('Could not load the list (' + r.status + ').');
+    const found = await r.json();
+    rows.push(...found);
+    if (found.length < 100) break;
+  }
+  items = rows.map(read).filter(Boolean);
+  loadedAt = Date.now();
+  return items;
+}
+
+function nav() {
+  const buttons = [['all', 'ALL'], ['mod', 'MODS'], ['pack', 'RESOURCE PACKS'], ['upload', '+ UPLOAD']];
+  $('nav').replaceChildren(...buttons.map(([key, label]) => el('button', {
+    textContent: label, className: key === tab ? 'on' : '',
+    onclick: () => { tab = key; say(''); show(); }
+  })));
+}
+
+async function show() {
+  nav();
+  const view = $('view');
+  view.replaceChildren();
+  if (tab === 'upload') return uploadForm(view);
+  const box = el('input', { placeholder: 'Search mods and packs...', value: search });
+  const refresh = el('button', { textContent: 'REFRESH', onclick: () => { items = null; say(''); show(); } });
+  const list = el('div', { textContent: 'Loading...' });
+  view.append(box, refresh, list);
+  const at = tab;
+  try {
+    const all = await load();
+    if (at !== tab) return;
+    const draw = () => {
+      const found = all.filter(p => (tab === 'all' || p.kind === tab) && (p.name + ' ' + p.description).toLowerCase().includes(search.toLowerCase()));
+      list.replaceChildren(...found.map(card));
+      if (!found.length) list.textContent = 'Nothing here yet. Be the first to upload!';
+    };
+    box.oninput = () => { search = box.value; draw(); };
+    draw();
+  } catch (e) { list.textContent = ''; say(e.message); }
+}
+
+function card(p) {
+  const what = p.kind === 'mod'
+    ? el('div', { className: 'meta', textContent: SETTINGS.map(([key, label]) => label + ' x' + p.settings[key]).join(' • ') })
+    : el('div', { className: 'row' }, ...Object.entries(p.textures).map(([name, src]) => el('img', { src, alt: name, title: name, className: 'block' })));
+  const vote = el('a', { className: 'btn', href: p.url, target: '_blank', rel: 'noopener', textContent: '👍 LIKE / 👎 REPORT' });
+  vote.onclick = () => say('On GitHub, tap the smiley under the post: 👍 to like, 👎 to report. 3 reports hide it.');
+  return el('div', { className: 'card' },
+    el('h3', { textContent: (p.kind === 'mod' ? '⚙️ ' : '🎨 ') + p.name }),
+    el('div', { className: 'meta', textContent: 'by ' + p.author + ' • 👍 ' + p.likes }),
+    el('p', { textContent: p.description }), what,
+    el('div', { className: 'row' }, el('button', { className: 'main', textContent: 'DOWNLOAD', onclick: () => download(p) }), vote));
+}
+
+function download(p) {
+  const file = { format: 1, type: p.kind, name: p.name, description: p.description, settings: p.settings, textures: p.textures };
+  const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' })), download: (p.name.replace(/[^A-Za-z0-9 _-]/g, '').trim() || 'upload') + '.' + p.kind + '.json' });
+  document.body.append(a); a.click(); a.remove();
+  say('Downloaded ' + p.name);
+}
+
+const addScript = src => new Promise((ok, fail) => document.head.append(el('script', { src, onload: ok, onerror: () => { fail(new Error('no checker')); } })));
+let checker = null;
+function loadChecker() {
+  if (!checker) checker = (async () => {
+    for (const src of CHECKER) await addScript(src);
+    return window.nsfwjs.load(MODEL);
+  })().catch(e => { checker = null; throw e; });
+  return checker;
+}
+// 'bad' = rude picture, 'ok' = passed, 'unknown' = could not check
+async function check(img) {
+  try {
+    const model = await loadChecker();
+    const found = await model.classify(img);
+    const rude = found.filter(f => ['Porn', 'Hentai', 'Sexy'].includes(f.className)).reduce((sum, f) => sum + f.probability, 0);
+    return rude > .5 ? 'bad' : 'ok';
+  } catch (e) { return 'unknown'; }
+}
+
+// any picture from the gallery becomes a 16x16 block texture, after the full picture is checked
+function shrink(file, canvas) {
+  return new Promise((ok, fail) => {
+    const img = new Image();
+    img.onload = async () => {
+      const result = await check(img);
+      URL.revokeObjectURL(img.src);
+      const x = canvas.getContext('2d');
+      x.clearRect(0, 0, 16, 16);
+      if (result === 'bad') return fail(new Error('That picture is not allowed here.'));
+      x.drawImage(img, 0, 0, 16, 16);
+      ok({ png: canvas.toDataURL('image/png'), checked: result === 'ok' });
+    };
+    img.onerror = () => fail(new Error('That file is not a picture.'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function uploadForm(view) {
+  const textures = {}, sliders = {};
+  let busy = 0;
+  const kind = el('select', {}, el('option', { value: 'pack', textContent: 'Resource Pack (new block pictures)' }), el('option', { value: 'mod', textContent: 'Mod (change how the hero plays)' }));
+  const name = el('input', { maxLength: 40 });
+  const about = el('textarea', { maxLength: 300, rows: 3 });
+  const packBox = el('div', {}, el('p', { textContent: 'Choose pictures for the blocks you want to change:' }), ...TEXTURES.map(t => {
+    const canvas = el('canvas', { width: 16, height: 16 });
+    const pick = el('input', { type: 'file', accept: 'image/*' });
+    pick.onchange = async () => {
+      delete textures[t];
+      if (!pick.files[0]) return;
+      busy++; say('Checking the picture...');
+      try { textures[t] = await shrink(pick.files[0], canvas); say('Picture added.'); } catch (e) { pick.value = ''; say(e.message); }
+      busy--;
+    };
+    return el('div', { className: 'tex' }, el('span', { textContent: t }), canvas, pick);
+  }));
+  const modBox = el('div', { hidden: true }, ...SETTINGS.map(([key, label, min, max, step]) => {
+    const out = el('b', { textContent: ' x1' });
+    const range = el('input', { type: 'range', min, max, step, value: 1 });
+    range.oninput = () => { out.textContent = ' x' + range.value; };
+    sliders[key] = range;
+    return el('label', {}, label, out, range);
+  }));
+  kind.onchange = () => { packBox.hidden = kind.value !== 'pack'; modBox.hidden = kind.value !== 'mod'; };
+  const next = el('button', { className: 'main', textContent: 'NEXT' });
+  const last = el('div');
+  next.onclick = () => {
+    if (name.value.trim().length < 3) return say('The name needs 3 or more letters.');
+    if (busy) return say('Please wait, still checking the picture.');
+    const data = { format: 1, kind: kind.value, name: name.value.trim(), description: about.value.trim() };
+    if (kind.value === 'pack') {
+      const picked = Object.entries(textures);
+      if (!picked.length) return say('Choose at least one picture.');
+      data.textures = Object.fromEntries(picked.map(([k, v]) => [k, v.png]));
+      if (!picked.every(([, v]) => v.checked)) data.checked = false;
+    } else data.settings = Object.fromEntries(Object.entries(sliders).map(([k, r]) => [k, Number(r.value)]));
+    say('Almost done! Follow the steps below.');
+    finish(last, data);
+  };
+  const form = el('div', { className: 'card' },
+    el('p', { className: 'meta', textContent: 'To upload you need a free GitHub account (13 years old or older). Your GitHub username is shown, so do not add your real name. Downloading needs no account.' }),
+    el('label', {}, 'Type', kind), el('label', {}, 'Name', name), el('label', {}, 'Description', about), packBox, modBox,
+    el('p', { className: 'meta', textContent: 'Upload only your own work. No copied game art and nothing rude.' }), next);
+  // a change in the form makes the old steps out of date
+  form.oninput = form.onchange = () => last.replaceChildren();
+  view.append(form, last);
+}
+
+// the upload is sent by the player as a new GitHub issue
+function finish(panel, data) {
+  const text = 'ModAlley upload. Press the green button to send it.\n\n```json\n' + JSON.stringify(data).replace(/`/g, '\\u0060') + '\n```\n';
+  const start = REPO_URL + '/issues/new?title=' + encodeURIComponent((data.kind === 'mod' ? '[Mod] ' : '[Pack] ') + data.name);
+  const filled = start + '&body=' + encodeURIComponent(text);
+  // very long links do not work, so big packs are pasted instead
+  const long = filled.length > 6000;
+  const box = el('textarea', { readOnly: true, rows: 4, value: text });
+  const copy = el('button', { textContent: 'COPY TEXT', className: long ? 'main' : '' });
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); say('Copied!'); }
+    catch (e) { box.select(); say(document.execCommand('copy') ? 'Copied!' : 'Hold the text box, choose Select all, then Copy.'); }
+  };
+  const steps = long
+    ? ['Press COPY TEXT.', 'Press OPEN GITHUB.', 'Paste into the description box.', 'Press the green button.']
+    : ['Press OPEN GITHUB.', 'Press the green button. If the description box is empty, use COPY TEXT and paste.'];
+  panel.replaceChildren(el('div', { className: 'card note' },
+    el('h3', { textContent: 'Finish on GitHub' }),
+    el('ol', {}, ...steps.map(s => el('li', { textContent: s }))),
+    el('p', { className: 'meta', textContent: data.checked === false ? 'The picture checker did not load, so this pack stays hidden until the admin approves it.' : 'It shows up here about a minute after you send it. Press REFRESH.' }),
+    box,
+    el('div', { className: 'row' }, copy, el('a', { className: 'btn' + (long ? '' : ' main'), href: long ? start : filled, target: '_blank', rel: 'noopener', textContent: 'OPEN GITHUB' }))));
+  panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+show();
+</script>
+</body>
+</html>
